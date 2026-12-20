@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Independent coordinator verification for batch 235 (adapted from verify234.py)."""
+import json, re, sys, glob, unicodedata
+from PIL import Image, ImageDraw, ImageFont
+
+root = '/home/hatch/workspace/rijal_isnad'
+trimmed = json.load(open(f'{root}/data/batch235.json', encoding='utf-8'))
+full = json.load(open(f'{root}/data/full_lists_archive/batch235_full.json', encoding='utf-8'))
+assert [r['n'] for r in trimmed] == list(range(3826, 3842))
+assert [r['n'] for r in full] == list(range(3826, 3842))
+
+# 1) Visible-field scan (both files)
+BAD = re.compile(r'[A-Za-z]|\+|\u2014|:|\(|\)|\ufdfa|/|\ufffd')
+def scan(obj, path):
+    bad = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in ('status', 'gauge', 'hi', 'n'):
+                continue
+            bad += scan(v, f'{path}.{k}')
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            bad += scan(v, f'{path}[{i}]')
+    elif isinstance(obj, str):
+        m = BAD.search(obj)
+        if m:
+            bad.append((path, repr(m.group(0)), obj[:80]))
+    return bad
+b1 = scan(trimmed, 'trimmed')
+b2 = scan(full, 'full')
+print('visible-field scan trimmed:', len(b1), b1[:5])
+print('visible-field scan full:', len(b2), b2[:5])
+assert not b1 and not b2
+
+# 2) Chain-title widths (< 1460 px)
+im = Image.new('RGB', (10, 10))
+d = ImageDraw.Draw(im)
+font = ImageFont.truetype('/usr/share/fonts/truetype/noto/NotoKufiArabic-Bold.ttf', 24)
+worst = (0, None)
+for r in trimmed:
+    s = 'أشهر سلسلة يمر بها ـ ' + r['chain_title']
+    w = d.textlength(s, font=font, direction='rtl', language='ar')
+    if w > worst[0]:
+        worst = (w, r['n'])
+print('max chain-title width:', worst, '(limit 1460)')
+assert worst[0] < 1460
+
+# 3) hi correctness + gauge
+for r in trimmed:
+    assert r['chain'][r['hi']] == r['name'], (r['n'], r['chain'], r['hi'])
+    assert r['gauge'] == 0
+print('hi + gauge OK for all 16')
+
+# 4) Part trim files agree with computed dropped
+computed = {}
+for t, f in zip(trimmed, full):
+    tn = {x['name'] for x in t['shuyukh']}; fn = {x['name'] for x in f['shuyukh']}
+    ttn = {x['name'] for x in t['talamid']}; ftn = {x['name'] for x in f['talamid']}
+    computed[t['n']] = {'dropped_shuyukh': sorted(fn - tn), 'dropped_talamid': sorted(ftn - ttn)}
+def names_of(lst):
+    return sorted(x['name'] if isinstance(x, dict) else x for x in lst)
+for p in 'ABCD':
+    part = json.load(open(f'{root}/data/batch235_part{p}_trim.json', encoding='utf-8'))
+    for idx, rec in enumerate(part):
+        n = rec.get('n')
+        if n is None:
+            ranges = {'A': range(3826, 3830), 'B': range(3830, 3834),
+                      'C': range(3834, 3838), 'D': range(3838, 3842)}
+            n = list(ranges[p])[idx]
+        assert names_of(rec.get('dropped_shuyukh', [])) == computed[n]['dropped_shuyukh'], (p, n, 'shuyukh')
+        assert names_of(rec.get('dropped_talamid', [])) == computed[n]['dropped_talamid'], (p, n, 'talamid')
+print('part trim files agree with computed dropped')
+
+# 5) Non-thabit never dropped; no chain member from full lists dropped
+for t, f in zip(trimmed, full):
+    for x in f['shuyukh'] + f['talamid']:
+        if x['status'] != 'thabit':
+            names = {y['name'] for y in t['shuyukh'] + t['talamid']}
+            assert x['name'] in names, (t['n'], 'dropped non-thabit', x)
+    full_boxes = {y['name'] for y in f['shuyukh'] + f['talamid']} | {t['name']}
+    trim_boxes = {y['name'] for y in t['shuyukh'] + t['talamid']} | {t['name']}
+    for c in t['chain']:
+        if c in full_boxes:
+            assert c in trim_boxes, (t['n'], 'chain member dropped by trim', c)
+print('no non-thabit dropped; no chain member dropped by trim')
+
+# 6) No duplicate names; no name already covered in earlier batches
+def norm(s):
+    s = unicodedata.normalize('NFKD', s)
+    s = ''.join(c for c in s if not unicodedata.combining(c))
+    s = s.replace('ـ','').replace('ی','ي').replace('ك','ك').replace('ؤ','و').replace('ئ','ي')
+    s = s.replace('أ','ا').replace('إ','ا').replace('آ','ا').replace('ة','ه')
+    s = re.sub(r'[^\w\s]',' ',s)
+    return ' '.join(('ابن' if t=='بن' else t) for t in re.sub(r'\s+',' ',s).strip().split())
+seen = set()
+for r in trimmed:
+    k = norm(r['name'])
+    assert k not in seen, r['n']
+    seen.add(k)
+prior = set()
+for path in sorted(glob.glob(f'{root}/data/batch[0-9]*.json')):
+    if re.search(r'batch(\d+)\.json$', path) and '235' not in path:
+        dd = json.load(open(path, encoding='utf-8'))
+        for nn in (dd if isinstance(dd, list) else []):
+            if nn.get('name'):
+                prior.add(norm(nn['name']))
+for r in trimmed:
+    assert norm(r['name']) not in prior, ('ALREADY COVERED', r['n'], r['name'])
+print('no duplicates; no narrator already covered in earlier batches')
+
+# 7) Rank/tabaqa/full vs Taqrib norm text (entries 2741-2758 + reserve 2764)
+entry_of = {3826:2741,3827:2742,3828:2743,3829:2744,3830:2745,3831:2746,3832:2747,3833:2748,
+            3834:2749,3835:2751,3836:2753,3837:2764,3838:2755,3839:2756,3840:2757,
+            3841:2758}  # covered in range: 2750,2752,2761; deferred: 2754 (no TK tarjama); 3837 is reserve entry 2764
+raw = open(f'{root}/tmp/taqrib_norm.txt', encoding='utf-8').read()
+def norm_entry(s):
+    s = unicodedata.normalize('NFKD', s)
+    s = ''.join(c for c in s if not unicodedata.combining(c))
+    s = s.replace('أ','ا').replace('إ','ا').replace('آ','ا').replace('ة','ه').replace('ى','ي')
+    s = s.replace('ی','ي').replace('ك','ك').replace('ؤ','و').replace('ئ','ي')
+    s = s.replace('ابن','بن').replace('ـ','').replace('االله','الله')
+    # map Eastern Arabic digits to ASCII before the regex strips them
+    # (the «4» narration symbol may be written ٤ in a full field)
+    for a, b in zip('٠١٢٣٤٥٦٧٨٩', '0123456789'):
+        s = s.replace(a, b)
+    s = re.sub(r'[^ا-ي0-9 ]',' ', s)
+    return re.sub(r'\s+',' ', s).strip()
+
+# narration-symbol letters (grouping/spacing varies between the dump and
+# the live page, so symbols are compared as a letter sequence, not tokens)
+SYM = set('بخمدتسقعكن4')
+def split_symbols(toks):
+    sym, i = [], len(toks)
+    while i > 0 and toks[i-1] and all(c in SYM for c in toks[i-1]):
+        sym.append(toks[i-1]); i -= 1
+    sym.reverse()
+    return toks[:i], ''.join(sym)
+entries = {}
+cur = None
+for line in raw.splitlines():
+    l = line.replace('\u202a','').replace('\u202b','').replace('\u202c','').replace('\u202d','').replace('\u202e','').replace('\u200e','').replace('\u200f','').strip()
+    m = re.match(r'^-\s*(\d+)\s*(.+)$', l)
+    if m:
+        cur = int(m.group(1))
+        entries[cur] = m.group(2)
+    elif cur is not None and l and not l.startswith('][') and '¦' not in l and not l.startswith('انتهى') and l not in ('حرف', 'الشین', 'المعجمة', 'حرف الشین', 'حرف الشین المعجمة'):
+        entries[cur] += ' ' + l
+for r in trimmed:
+    e = entry_of[r['n']]
+    assert e in entries, (r['n'], 'entry missing from norm text', e)
+    etoks, esym = split_symbols(norm_entry(entries[e]).split())
+    ftoks, fsym = split_symbols(norm_entry(r['full']).split())
+    # body tokens of the full field must be contained in the entry body,
+    # and the narration-symbol letter sequence must match exactly
+    # (grouping/spacing of symbols differs between dump and live page)
+    missing = [t for t in ftoks if t not in etoks]
+    assert not missing, (r['n'], 'full has tokens not in Taqrib entry:', missing[:5])
+    assert fsym == esym, (r['n'], 'symbol sequence differs:', fsym, 'vs', esym)
+    # rank words must appear in the entry; some ranks are normalized forms
+    # of the entry wording (صحابي = صحبه/صحابي, ضعيف = ضعف/ضعيف)
+    rank_forms = {'صحابي': ['صحبه', 'صحابي'], 'ضعيف': ['ضعف', 'ضعيف'],
+                  'به': ['به', 'بحديثه']}  # 3821 rank «لا بأس به»: entry has «بحديثه»
+    etoks_rank = [t[1:] if len(t) > 1 and t[0] in 'فو' else t for t in etoks]
+    for w in norm_entry(r['rank']).split():
+        if w in rank_forms:
+            assert any(f in etoks for f in rank_forms[w]), (
+                r['n'], 'rank word not in Taqrib entry:', w)
+        else:
+            # accept the word as written, or with a leading ف/و clitic stripped
+            assert w in etoks or w in etoks_rank, (
+                r['n'], 'rank word not in Taqrib entry:', w)
+    print(f"  {r['n']} entry {e}: rank/tabaqa/full match Taqrib text OK")
+print('rank/tabaqa/full match Taqrib norm text for all 16')
+
+# 8) Summary counts
+nf = sum(len(r['shuyukh'])+len(r['talamid']) for r in full)
+nt = sum(len(r['shuyukh'])+len(r['talamid']) for r in trimmed)
+na = sum(len(r['alerts']) for r in trimmed)
+print(f'full relations {nf}; trimmed {nt}; dropped {nf-nt}; alerts {na}')
+print('VERIFY235 OK')

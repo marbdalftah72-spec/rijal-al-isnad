@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Fix rebuild for batch 208's _3409 (coordinator correction at review):
+batch 208 was built by the cron run from the PRE-FIX _3392, so its _3409
+PDFs contain batch 207's defects (3382's Latin '_full' tofu on p.6604,
+':' '(' ')' in 3384/3389/3390/3391/3392 fields). The data is already fixed
+(fix_207_data.py) and the 6 narrators re-rendered; this script splits the
+delivered _3409 PDF (one base at a time: cum|phone) into 40-page parts
+(0-166) and rebuilds ONLY part 165 (pages 6601-6640, 40 pages: narrators
+3381-3400, holding ALL affected pages 6603-6604, 6607-6608, 6617-6624)
+from pages/. Then run merge_3409_fix_pdfunite.py <which> to re-merge,
+verify 6658 pages and move the fixed _3409 into the goal files.
+Sequential by design (quota): run cum fully before phone.
+Usage: python3 rebuild_3409_fix.py cum|phone
+"""
+import os, sys, json, glob
+from PIL import Image
+from pypdf import PdfReader, PdfWriter
+
+which = sys.argv[1]
+assert which in ('cum', 'phone'), which
+root = os.path.expanduser('~/workspace/rijal_isnad')
+gf = os.path.expanduser('~/workspace/goals/goal/files')
+CH = 40
+TOTAL = 6658
+NCH = (TOTAL + CH - 1) // CH  # 167 parts, 0..166; part 166 has 18 pages
+PART = 165
+
+if which == 'cum':
+    src_name, base = 'rijal_isnad_cumulative_3409.pdf', 'rijal_isnad_cumulative.pdf'
+    phone = False
+else:
+    src_name, base = 'rijal_isnad_phone_3409.pdf', 'rijal_isnad_phone.pdf'
+    phone = True
+
+src = os.path.join(gf, src_name)
+out_pdf = os.path.join(root, 'pdf', base)
+r = PdfReader(src)
+total = len(r.pages)
+print(f'{which}: source pages {total}', flush=True)
+assert total == TOTAL, total
+for i in range(NCH):
+    w = PdfWriter()
+    for pg in r.pages[i * CH:(i + 1) * CH]:
+        w.add_page(pg)
+    part = out_pdf + f'.part{i}.pdf'
+    with open(part, 'wb') as fh:
+        w.write(fh)
+print(f'{which}: split DONE ({NCH} parts)', flush=True)
+
+data = []
+for f in sorted(glob.glob(os.path.join(root, 'data', 'batch*.json'))):
+    if '_part' in os.path.basename(f):
+        continue
+    _d = json.load(open(f))
+    if isinstance(_d, list):
+        data.extend(_d)
+seen = set(); uniq = []
+for rec in sorted(data, key=lambda x: x['n']):
+    if rec['n'] > 3409:
+        continue  # later batch JSONs may exist; _3409 holds only n<=3409
+    if rec['n'] in seen: continue
+    seen.add(rec['n']); uniq.append(rec)
+outdir = os.path.join(root, 'pages')
+fronts = [os.path.join(outdir, n) for n in ['000_cover.png', '000_guide.png', '000_tabaqat.png', '000_chains.png']]
+pages = []
+for rec in uniq:
+    for suf in ('', 'b'):
+        pages.append(os.path.join(outdir, f"{rec['n']:03d}{suf}.png"))
+allp = fronts + pages
+print('narrators:', len(uniq), 'total pages:', len(allp), flush=True)
+assert len(allp) == TOTAL, len(allp)
+s = PART * CH
+chunk_pages = allp[s:s + CH]
+assert len(chunk_pages) == 40, len(chunk_pages)
+assert any('3382' in p for p in chunk_pages), '3382 pages not in chunk 165'
+assert any('3392' in p for p in chunk_pages), '3392 pages not in chunk 165'
+print('chunk 165 pages:', chunk_pages[0], '...', chunk_pages[-1], flush=True)
+ims = []
+for p in chunk_pages:
+    im = Image.open(p).convert('RGB')
+    if phone:
+        im.thumbnail((900, 1273))
+    ims.append(im)
+part = os.path.join(root, 'pdf', base) + '.part165.pdf'
+if phone:
+    ims[0].save(part, save_all=True, append_images=ims[1:], resolution=110.0, quality=82)
+else:
+    ims[0].save(part, save_all=True, append_images=ims[1:], resolution=150.0)
+for im in ims:
+    im.close()
+got = len(PdfReader(part).pages)
+assert got == 40, got
+print(f'{which}: chunk 165 rebuilt ({got} pages)', flush=True)
+print('DONE fix rebuild — now run merge_3409_fix_pdfunite.py', which, flush=True)

@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Merge batch-360 appendix into _5843.
+Usage: python3 merge_360_pdfunite.py cum|phone
+Builds _5843 from the CORRECTED _5827 pair in goal files (11,490 pages).
+Base md5s (coordinator-verified, PROGRESS.md 359-rebuild section):
+  cum   4682486247fc21e0168d2ceaa447d8d8
+  phone 9de4b573154969235605ee6dc19c896f
+- phone: streaming pdfunite in /var/tmp (fits: ~1.95 GB), then move to goal files.
+- cum: merge directly on the home disk into a .tmp file in the goal files
+  dir, verify 11522 pages with pdfinfo, then rename to _5843.
+  Space test 4,294,967,296 bytes passed this run (after permanently
+  deleting the oldest trash pair with content, wrong _5811, per the
+  bounded user rule). Re-check ps before each merge: never two merges.
+"""
+import os, sys, subprocess, shutil, hashlib, re
+
+which = sys.argv[1]
+assert which in ('cum', 'phone'), which
+gf = os.path.expanduser('~/workspace/goals/goal/files')
+BASE_MD5 = {
+    'cum': '4682486247fc21e0168d2ceaa447d8d8',
+    'phone': '9de4b573154969235605ee6dc19c896f',
+}
+if which == 'cum':
+    old = os.path.join(gf, 'rijal_isnad_cumulative_5827.pdf')
+    app = '/var/tmp/new32_cum_5843.pdf'
+    final_name = 'rijal_isnad_cumulative_5843.pdf'
+    tmp_out = os.path.join(gf, 'rijal_isnad_cumulative_5843.tmp.pdf')
+else:
+    old = os.path.join(gf, 'rijal_isnad_phone_5827.pdf')
+    app = '/var/tmp/new32_phone_5843.pdf'
+    final_name = 'rijal_isnad_phone_5843.pdf'
+    free = shutil.disk_usage('/var/tmp').free
+    print('/var/tmp free:', free, 'bytes', flush=True)
+    tmp_out = f'/var/tmp/{final_name}' if free >= 1_800_000_000 else os.path.join(gf, f'{final_name}.tmp.pdf')
+total = 11522
+for f in (old, app):
+    assert os.path.exists(f), f'missing {f}'
+    print(f, os.path.getsize(f), 'bytes', flush=True)
+h = hashlib.md5()
+with open(old, 'rb') as fh:
+    for chunk in iter(lambda: fh.read(1 << 20), b''):
+        h.update(chunk)
+print('base md5:', h.hexdigest(), 'expected:', BASE_MD5[which], flush=True)
+assert h.hexdigest() == BASE_MD5[which], 'BASE IS NOT THE CORRECTED _5827 - ABORT'
+cmd = ['pdfunite', old, app, tmp_out]
+r = subprocess.run(cmd, capture_output=True, text=True)
+print('pdfunite rc:', r.returncode, r.stdout, r.stderr, flush=True)
+assert r.returncode == 0, 'pdfunite failed'
+info = subprocess.run(['pdfinfo', tmp_out], capture_output=True, text=True)
+got = int(re.search(r'^Pages:\s+(\d+)', info.stdout, re.M).group(1))
+print('merged pages (pdfinfo):', got, flush=True)
+assert got == total, f'page mismatch {got} != {total}'
+h = hashlib.md5()
+with open(tmp_out, 'rb') as fh:
+    for chunk in iter(lambda: fh.read(1 << 20), b''):
+        h.update(chunk)
+dest = os.path.join(gf, final_name)
+shutil.move(tmp_out, dest)
+print('MOVED to', dest, os.path.getsize(dest), 'bytes md5', h.hexdigest(), flush=True)
